@@ -25,8 +25,9 @@ class HotwordService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var running = false
     private var pausedUntil = 0L
+    
     private var keyword = "алиса"
-    private var targetPackage = "ru.yandex.searchplugin"
+    private var targetPackage = "com.yandex.alice" 
 
     companion object {
         private const val TAG = "HotwordService"
@@ -40,7 +41,7 @@ class HotwordService : Service() {
         super.onCreate()
         val prefs = getSharedPreferences("hotword", MODE_PRIVATE)
         keyword = prefs.getString("keyword", "алиса") ?: "алиса"
-        targetPackage = prefs.getString("package", "ru.yandex.searchplugin") ?: "ru.yandex.searchplugin"
+        targetPackage = prefs.getString("package", "com.yandex.alice") ?: "com.yandex.alice"
 
         createChannel()
         startForeground(NOTIF_ID, buildNotification())
@@ -101,9 +102,7 @@ class HotwordService : Service() {
             
             override fun onPartialResults(partialResults: Bundle?) {
                 val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                if (text != null && matches(text)) {
-                    trigger()
-                }
+                if (text != null && matches(text)) trigger()
             }
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
@@ -123,8 +122,6 @@ class HotwordService : Service() {
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3000L)
-            
-            // Отключаем писк на уровне системы
             putExtra("android.speech.extra.DISABLE_SOUND", true)
         }
         try {
@@ -138,7 +135,6 @@ class HotwordService : Service() {
         pausedUntil = System.currentTimeMillis() + PAUSE_AFTER_LAUNCH_MS
         try { recognizer?.stopListening() } catch (_: Exception) {}
 
-        // 1. Будим экран планшета
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         val screenWakeLock = pm.newWakeLock(
             PowerManager.FULL_WAKE_LOCK or
@@ -148,7 +144,6 @@ class HotwordService : Service() {
         )
         screenWakeLock.acquire(5000) 
 
-        // 2. Запускаем Алису
         val launch = packageManager.getLaunchIntentForPackage(targetPackage)
         if (launch != null) {
             launch.addFlags(
@@ -157,6 +152,7 @@ class HotwordService : Service() {
             )
             try { startActivity(launch) } catch (e: Exception) { Log.e(TAG, "launch failed", e) }
         } else {
+            // Если Алисы нет, открываем Яндекс
             val web = Intent(Intent.ACTION_VIEW, Uri.parse("https://yandex.ru/search/?text=$keyword")).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
