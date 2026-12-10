@@ -8,6 +8,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
 
     <queries>
+        <package android:name="com.yandex.alice"/>
         <package android:name="ru.yandex.searchplugin"/>
         <package android:name="ru.mail.search.echo"/>
     </queries>
