@@ -142,13 +142,27 @@ class HotwordService : Service() {
         }
     }
 
-    private fun trigger() {
+        private fun trigger() {
         pausedUntil = System.currentTimeMillis() + PAUSE_AFTER_LAUNCH_MS
         try { recognizer?.stopListening() } catch (_: Exception) {}
 
+        // 1. Будим экран планшета
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val screenWakeLock = pm.newWakeLock(
+            PowerManager.FULL_WAKE_LOCK or
+            PowerManager.ACQUIRE_CAUSES_WAKEUP or
+            PowerManager.ON_AFTER_RELEASE,
+            "AliceHotword::ScreenOn"
+        )
+        screenWakeLock.acquire(5000) // Держим экран включенным 5 секунд
+
+        // 2. Запускаем Алису
         val launch = packageManager.getLaunchIntentForPackage(targetPackage)
         if (launch != null) {
-            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            launch.addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or 
+                Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+            )
             try { startActivity(launch) } catch (e: Exception) { Log.e(TAG, "launch failed", e) }
         } else {
             val web = Intent(Intent.ACTION_VIEW, Uri.parse("https://yandex.ru/search/?text=$keyword")).apply {
