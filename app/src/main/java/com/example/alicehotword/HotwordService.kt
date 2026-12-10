@@ -30,11 +30,17 @@ class HotwordService : Service() {
     private var keyword = "алиса"
     private var targetPackage = "ru.yandex.searchplugin"
 
+    // Переменные для сохранения громкости
+    private var oldMusicVol = 0
+    private var oldSysVol = 0
+    private var oldNotifVol = 0
+
     companion object {
         private const val TAG = "HotwordService"
         private const val CHANNEL_ID = "hotword_channel"
         private const val NOTIF_ID = 1
-        private const val PAUSE_AFTER_LAUNCH_MS = 10_000L
+        // Теперь ждем 45 секунд, чтобы Алиса успела ответить
+        private const val PAUSE_AFTER_LAUNCH_MS = 45_000L 
         private const val RESTART_DELAY_MS = 500L
     }
 
@@ -131,8 +137,10 @@ class HotwordService : Service() {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            // Увеличиваем время ожидания тишины, чтобы микрофон не выключался слишком часто
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3000L)
+            
+            // Отключаем системный писк (работает на новых Android)
+            putExtra("android.speech.extra.DISABLE_SOUND", true)
         }
         try {
             recognizer?.startListening(intent)
@@ -142,7 +150,7 @@ class HotwordService : Service() {
         }
     }
 
-        private fun trigger() {
+    private fun trigger() {
         pausedUntil = System.currentTimeMillis() + PAUSE_AFTER_LAUNCH_MS
         try { recognizer?.stopListening() } catch (_: Exception) {}
 
@@ -182,21 +190,27 @@ class HotwordService : Service() {
         }, delayMs)
     }
 
-    // --- ФУНКЦИИ ДЛЯ ОТКЛЮЧЕНИЯ ЗВУКОВ ---
+    // --- УЛУЧШЕННЫЕ ФУНКЦИИ ДЛЯ ОТКЛЮЧЕНИЯ ЗВУКОВ ---
     private fun muteBeep() {
         try {
-            audioManager?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
-            audioManager?.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_MUTE, 0)
-            audioManager?.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_MUTE, 0)
+            oldMusicVol = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
+            oldSysVol = audioManager?.getStreamVolume(AudioManager.STREAM_SYSTEM) ?: 0
+            oldNotifVol = audioManager?.getStreamVolume(AudioManager.STREAM_NOTIFICATION) ?: 0
+
+            audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+            audioManager?.setStreamVolume(AudioManager.STREAM_SYSTEM, 0, 0)
+            audioManager?.setStreamVolume(AudioManager.STREAM_NOTIFICATION, 0, 0)
         } catch (e: Exception) {}
     }
 
     private fun unmuteBeep() {
-        try {
-            audioManager?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
-            audioManager?.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_UNMUTE, 0)
-            audioManager?.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_UNMUTE, 0)
-        } catch (e: Exception) {}
+        handler.postDelayed({
+            try {
+                audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, oldMusicVol, 0)
+                audioManager?.setStreamVolume(AudioManager.STREAM_SYSTEM, oldSysVol, 0)
+                audioManager?.setStreamVolume(AudioManager.STREAM_NOTIFICATION, oldNotifVol, 0)
+            } catch (e: Exception) {}
+        }, 500) // Небольшая задержка, чтобы писк прошел в тишине
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
@@ -206,7 +220,7 @@ class HotwordService : Service() {
         handler.removeCallbacksAndMessages(null)
         try { recognizer?.destroy() } catch (_: Exception) {}
         recognizer = null
-        unmuteBeep() // На всякий случай возвращаем звук при закрытии
+        unmuteBeep()
         wakeLock?.let { if (it.isHeld) it.release() }
         super.onDestroy()
     }
