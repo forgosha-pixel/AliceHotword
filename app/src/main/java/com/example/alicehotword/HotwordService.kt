@@ -6,7 +6,6 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -24,22 +23,15 @@ class HotwordService : Service() {
     private var recognizer: SpeechRecognizer? = null
     private val handler = Handler(Looper.getMainLooper())
     private var wakeLock: PowerManager.WakeLock? = null
-    private var audioManager: AudioManager? = null
     private var running = false
     private var pausedUntil = 0L
     private var keyword = "алиса"
     private var targetPackage = "ru.yandex.searchplugin"
 
-    // Переменные для сохранения громкости
-    private var oldMusicVol = 0
-    private var oldSysVol = 0
-    private var oldNotifVol = 0
-
     companion object {
         private const val TAG = "HotwordService"
         private const val CHANNEL_ID = "hotword_channel"
         private const val NOTIF_ID = 1
-        // Теперь ждем 45 секунд, чтобы Алиса успела ответить
         private const val PAUSE_AFTER_LAUNCH_MS = 45_000L 
         private const val RESTART_DELAY_MS = 500L
     }
@@ -49,8 +41,6 @@ class HotwordService : Service() {
         val prefs = getSharedPreferences("hotword", MODE_PRIVATE)
         keyword = prefs.getString("keyword", "алиса") ?: "алиса"
         targetPackage = prefs.getString("package", "ru.yandex.searchplugin") ?: "ru.yandex.searchplugin"
-
-        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
         createChannel()
         startForeground(NOTIF_ID, buildNotification())
@@ -100,12 +90,10 @@ class HotwordService : Service() {
             override fun onEndOfSpeech() {}
             
             override fun onError(error: Int) {
-                unmuteBeep()
                 if (running) scheduleNext(RESTART_DELAY_MS)
             }
             
             override fun onResults(results: Bundle?) {
-                unmuteBeep()
                 val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
                 if (text != null && matches(text)) trigger()
                 else if (running) scheduleNext(RESTART_DELAY_MS)
@@ -114,7 +102,6 @@ class HotwordService : Service() {
             override fun onPartialResults(partialResults: Bundle?) {
                 val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
                 if (text != null && matches(text)) {
-                    unmuteBeep()
                     trigger()
                 }
             }
@@ -130,8 +117,6 @@ class HotwordService : Service() {
             scheduleNext(RESTART_DELAY_MS); return
         }
         
-        muteBeep() // Заглушаем звук ПЕРЕД включением микрофона
-        
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
@@ -139,13 +124,12 @@ class HotwordService : Service() {
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3000L)
             
-            // Отключаем системный писк (работает на новых Android)
+            // Отключаем писк на уровне системы
             putExtra("android.speech.extra.DISABLE_SOUND", true)
         }
         try {
             recognizer?.startListening(intent)
         } catch (e: Exception) {
-            unmuteBeep()
             scheduleNext(RESTART_DELAY_MS)
         }
     }
@@ -162,7 +146,7 @@ class HotwordService : Service() {
             PowerManager.ON_AFTER_RELEASE,
             "AliceHotword::ScreenOn"
         )
-        screenWakeLock.acquire(5000) // Держим экран включенным 5 секунд
+        screenWakeLock.acquire(5000) 
 
         // 2. Запускаем Алису
         val launch = packageManager.getLaunchIntentForPackage(targetPackage)
@@ -190,29 +174,6 @@ class HotwordService : Service() {
         }, delayMs)
     }
 
-    // --- УЛУЧШЕННЫЕ ФУНКЦИИ ДЛЯ ОТКЛЮЧЕНИЯ ЗВУКОВ ---
-    private fun muteBeep() {
-        try {
-            oldMusicVol = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
-            oldSysVol = audioManager?.getStreamVolume(AudioManager.STREAM_SYSTEM) ?: 0
-            oldNotifVol = audioManager?.getStreamVolume(AudioManager.STREAM_NOTIFICATION) ?: 0
-
-            audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
-            audioManager?.setStreamVolume(AudioManager.STREAM_SYSTEM, 0, 0)
-            audioManager?.setStreamVolume(AudioManager.STREAM_NOTIFICATION, 0, 0)
-        } catch (e: Exception) {}
-    }
-
-    private fun unmuteBeep() {
-        handler.postDelayed({
-            try {
-                audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, oldMusicVol, 0)
-                audioManager?.setStreamVolume(AudioManager.STREAM_SYSTEM, oldSysVol, 0)
-                audioManager?.setStreamVolume(AudioManager.STREAM_NOTIFICATION, oldNotifVol, 0)
-            } catch (e: Exception) {}
-        }, 500) // Небольшая задержка, чтобы писк прошел в тишине
-    }
-
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
 
     override fun onDestroy() {
@@ -220,7 +181,6 @@ class HotwordService : Service() {
         handler.removeCallbacksAndMessages(null)
         try { recognizer?.destroy() } catch (_: Exception) {}
         recognizer = null
-        unmuteBeep()
         wakeLock?.let { if (it.isHeld) it.release() }
         super.onDestroy()
     }
