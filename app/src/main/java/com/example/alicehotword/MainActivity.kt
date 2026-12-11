@@ -4,8 +4,10 @@ import android.Manifest
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
@@ -20,6 +22,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvStatus: TextView
 
     private val REQ_MIC = 101
+    private val REQ_OVERLAY = 102
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -35,19 +38,39 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.btnStart).setOnClickListener {
             savePrefs()
-            ensurePermissionsAndStart()
+            checkPermissionsAndStart()
         }
         findViewById<Button>(R.id.btnStop).setOnClickListener {
             stopService(Intent(this, HotwordService::class.java))
             tvStatus.text = "Остановлено"
         }
 
-        // Кнопка выбора приложения
         findViewById<Button>(R.id.btnSelectApp).setOnClickListener {
             showAppSelectionDialog()
         }
 
-        ensurePermissions()
+        ensureMicPermission()
+    }
+
+    // ПРОВЕРКА ВСЕХ РАЗРЕШЕНИЙ
+    private fun checkPermissionsAndStart() {
+        // 1. Проверяем микрофон
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
+            return
+        }
+
+        // 2. Проверяем разрешение "Поверх других приложений"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "Нужно разрешение 'Поверх других приложений'!", Toast.LENGTH_LONG).show()
+            val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+            startActivityForResult(intent, REQ_OVERLAY)
+            return
+        }
+
+        // Если всё есть - запускаем
+        startHotwordService()
     }
 
     private fun showAppSelectionDialog() {
@@ -55,7 +78,6 @@ class MainActivity : AppCompatActivity() {
         val mainIntent = Intent(Intent.ACTION_MAIN, null)
         mainIntent.addCategory(Intent.CATEGORY_LAUNCHER)
         
-        // Получаем список всех приложений с иконками на рабочем столе
         val resolvedInfos = pm.queryIntentActivities(mainIntent, 0)
         resolvedInfos.sortBy { it.loadLabel(pm).toString() }
 
@@ -65,7 +87,7 @@ class MainActivity : AppCompatActivity() {
         for (info in resolvedInfos) {
             val appName = info.loadLabel(pm).toString()
             val pkgName = info.activityInfo.packageName
-            if (pkgName != packageName) { // Исключаем наше приложение
+            if (pkgName != packageName) {
                 appNames.add(appName)
                 packageNames.add(pkgName)
             }
@@ -89,19 +111,10 @@ class MainActivity : AppCompatActivity() {
             .apply()
     }
 
-    private fun ensurePermissions() {
+    private fun ensureMicPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
-        }
-    }
-
-    private fun ensurePermissionsAndStart() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
-        } else {
-            startHotwordService()
         }
     }
 
@@ -120,9 +133,20 @@ class MainActivity : AppCompatActivity() {
         requestCode: Int, permissions: Array<String>, grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQ_MIC && grantResults.isNotEmpty() &&
-            grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-            startHotwordService()
+        if (requestCode == REQ_MIC) {
+            checkPermissionsAndStart() // Идем дальше по проверкам
+        }
+    }
+
+    // Когда вернешься из настроек, приложение проверит, включил ли ты разрешение
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_OVERLAY) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Settings.canDrawOverlays(this)) {
+                checkPermissionsAndStart() // Если включил - запускаем!
+            } else {
+                tvStatus.text = "Без разрешения 'Поверх окон' не будет работать в фоне!"
+            }
         }
     }
 }
