@@ -8,7 +8,7 @@
     <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Голосовой запуск Алисы"
+        android:text="Голосовой запуск"
         android:textSize="22sp"
         android:textStyle="bold"
         android:layout_marginBottom="24dp"/>
@@ -37,8 +37,15 @@
         android:id="@+id/etPackage"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:hint="ru.yandex.searchplugin"
+        android:hint="com.yandex.alice"
         android:inputType="text"
+        android:layout_marginBottom="8dp"/>
+
+    <Button
+        android:id="@+id/btnSelectApp"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Выбрать приложение из списка"
         android:layout_marginBottom="24dp"/>
 
     <Button
