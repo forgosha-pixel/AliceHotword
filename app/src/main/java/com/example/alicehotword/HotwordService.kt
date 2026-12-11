@@ -44,7 +44,10 @@ class HotwordService : Service() {
         private const val TAG = "HotwordService"
         private const val CHANNEL_ID = "hotword_channel"
         private const val NOTIF_ID = 1
-        private const val PAUSE_AFTER_LAUNCH_MS = 45_000L
+        
+        // ВОТ ЗДЕСЬ МЫ УМЕНЬШИЛИ ПАУЗУ С 45000 ДО 2000 (2 СЕКУНДЫ)
+        private const val PAUSE_AFTER_LAUNCH_MS = 2000L 
+        
         private const val SAMPLE_RATE = 16000.0f
         private const val MODEL_URL = "https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip"
         private const val MODEL_FOLDER_NAME = "vosk-model-small-ru-0.22"
@@ -168,7 +171,7 @@ class HotwordService : Service() {
         
         if (System.currentTimeMillis() < pausedUntil) {
             val timeLeft = pausedUntil - System.currentTimeMillis()
-            handler.postDelayed({ startListening() }, timeLeft + 1000)
+            handler.postDelayed({ startListening() }, timeLeft + 500)
             return
         }
 
@@ -217,7 +220,7 @@ class HotwordService : Service() {
                     handler.postDelayed({ 
                         stopListening()
                         startListening() 
-                    }, 3000)
+                    }, 2000)
                 }
                 override fun onTimeout() {
                     if (running && System.currentTimeMillis() >= pausedUntil) {
@@ -230,7 +233,7 @@ class HotwordService : Service() {
         } catch (e: Exception) {
             Log.e(TAG, "Не удалось запустить SpeechService", e)
             isListening = false
-            handler.postDelayed({ startListening() }, 3000)
+            handler.postDelayed({ startListening() }, 2000)
         }
     }
 
@@ -248,7 +251,6 @@ class HotwordService : Service() {
         screenWakeLock.acquire(5000)
 
         var launch: Intent? = null
-        // Ставим выбранный пакет НА ПЕРВОЕ МЕСТО
         val packagesToTry = listOf(
             targetPackage,
             "com.yandex.alice", 
@@ -275,7 +277,7 @@ class HotwordService : Service() {
             try { startActivity(web) } catch (_: Exception) {}
         }
         
-        updateNotification("Жду 45 секунд, пока приложение работает...")
+        updateNotification("Запущено! Отдыхаю 2 секунды...")
         
         handler.postDelayed({ 
             if (running) startListening() 
