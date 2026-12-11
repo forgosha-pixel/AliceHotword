@@ -7,6 +7,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    
+    <!-- ВОТ ОНО, НАШЕ РАЗРЕШЕНИЕ -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <queries>
         <intent>
@@ -33,7 +36,6 @@
             </intent-filter>
         </activity>
 
-        <!-- ВОТ ЗДЕСЬ МЫ ДОБАВИЛИ ВАЖНУЮ СТРОКУ -->
         <service
             android:name=".HotwordService"
             android:exported="false"
