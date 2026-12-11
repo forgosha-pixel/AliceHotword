@@ -8,7 +8,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -37,6 +36,7 @@ class HotwordService : Service() {
 
     private var keyword = "алиса"
     private var targetPackage = "com.yandex.alice"
+    private var restartCounter = 0
 
     companion object {
         private const val TAG = "HotwordService"
@@ -153,16 +153,29 @@ class HotwordService : Service() {
     }
 
     private fun startListening() {
-        if (!running || recognizer == null) return
+        if (!running || model == null) return
+        
         if (System.currentTimeMillis() < pausedUntil) {
-            handler.postDelayed({ startListening() }, 500)
+            val timeLeft = pausedUntil - System.currentTimeMillis()
+            handler.postDelayed({ startListening() }, timeLeft)
             return
         }
 
+        // Принудительно освобождаем микрофон
         try {
+            speechService?.stop()
+            speechService?.shutdown()
+            speechService = null
+        } catch (e: Exception) {}
+
+        try {
+            recognizer?.close()
+            recognizer = Recognizer(model, SAMPLE_RATE)
+            
             speechService = SpeechService(recognizer, SAMPLE_RATE)
             speechService?.startListening(object : RecognitionListener {
                 override fun onPartialResult(hypothesis: String?) {
+                    restartCounter = 0
                     if (hypothesis != null) {
                         try {
                             val json = JSONObject(hypothesis)
@@ -175,6 +188,7 @@ class HotwordService : Service() {
                     }
                 }
                 override fun onResult(hypothesis: String?) {
+                    restartCounter = 0
                     if (hypothesis != null) {
                         try {
                             val json = JSONObject(hypothesis)
@@ -188,29 +202,36 @@ class HotwordService : Service() {
                 }
                 override fun onFinalResult(hypothesis: String?) {
                     if (running && System.currentTimeMillis() >= pausedUntil) {
-                        speechService?.stop()
                         startListening()
                     }
                 }
                 override fun onError(exception: Exception?) {
                     Log.e(TAG, "Ошибка Vosk", exception)
-                    handler.postDelayed({
-                        if (running) {
-                            speechService?.stop()
-                            startListening()
-                        }
-                    }, 1000)
+                    updateNotification("Ошибка микрофона, перезапуск...")
+                    handleRestart()
                 }
                 override fun onTimeout() {
                     if (running && System.currentTimeMillis() >= pausedUntil) {
-                        speechService?.stop()
                         startListening()
                     }
                 }
             })
-        } catch (e: IOException) {
+            updateNotification("Слушаю «$keyword»")
+        } catch (e: Exception) {
             Log.e(TAG, "Не удалось запустить SpeechService", e)
+            updateNotification("Ошибка запуска Vosk")
+            handleRestart()
         }
+    }
+
+    private fun handleRestart() {
+        restartCounter++
+        val delay = if (restartCounter > 5) 5000L else 1000L
+        handler.postDelayed({
+            if (running) {
+                startListening()
+            }
+        }, delay)
     }
 
     private fun trigger() {
@@ -222,7 +243,22 @@ class HotwordService : Service() {
         )
         screenWakeLock.acquire(5000)
 
-        val launch = packageManager.getLaunchIntentForPackage(targetPackage)
+        var launch: Intent? = null
+        val packagesToTry = listOf(
+            "com.yandex.alice", 
+            "ru.yandex.searchplugin", 
+            "com.yandex.aliceapp",
+            targetPackage
+        )
+        
+        for (pkg in packagesToTry) {
+            val intent = packageManager.getLaunchIntentForPackage(pkg)
+            if (intent != null) {
+                launch = intent
+                break
+            }
+        }
+
         if (launch != null) {
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
             try { startActivity(launch) } catch (e: Exception) { Log.e(TAG, "launch failed", e) }
@@ -235,7 +271,6 @@ class HotwordService : Service() {
         
         handler.postDelayed({
             if (running) {
-                speechService?.stop()
                 startListening()
             }
         }, PAUSE_AFTER_LAUNCH_MS)
@@ -246,10 +281,21 @@ class HotwordService : Service() {
     override fun onDestroy() {
         running = false
         handler.removeCallbacksAndMessages(null)
-        speechService?.stop()
-        speechService?.shutdown()
-        recognizer?.close()
-        model?.close()
+        // ЖЕСТКО ВЫГРУЖАЕМ ВСЕ РЕСУРСЫ
+        try {
+            speechService?.stop()
+            speechService?.shutdown()
+            speechService = null
+        } catch (e: Exception) {}
+        try {
+            recognizer?.close()
+            recognizer = null
+        } catch (e: Exception) {}
+        try {
+            model?.close()
+            model = null
+        } catch (e: Exception) {}
+        
         wakeLock?.let { if (it.isHeld) it.release() }
         super.onDestroy()
     }
