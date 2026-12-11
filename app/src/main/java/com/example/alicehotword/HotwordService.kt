@@ -44,9 +44,7 @@ class HotwordService : Service() {
         private const val NOTIF_ID = 1
         private const val PAUSE_AFTER_LAUNCH_MS = 45_000L
         private const val SAMPLE_RATE = 16000.0f
-        // Ссылка на скачивание модели
         private const val MODEL_URL = "https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip"
-        // Имя папки, которая получится после распаковки
         private const val MODEL_FOLDER_NAME = "vosk-model-small-ru-0.22"
     }
 
@@ -65,7 +63,6 @@ class HotwordService : Service() {
             acquire()
         }
 
-        // Запускаем в отдельном потоке, чтобы не вешать интерфейс
         Thread {
             initVosk()
         }.start()
@@ -75,16 +72,16 @@ class HotwordService : Service() {
     private fun initVosk() {
         try {
             val modelDir = File(filesDir, MODEL_FOLDER_NAME)
-            // Проверяем, скачана ли уже модель
             if (!modelDir.exists() || modelDir.listFiles().isNullOrEmpty()) {
-                updateNotification("Скачивание модели...")
+                updateNotification("Скачивание модели (45 МБ)...")
                 downloadAndUnzipModel(modelDir)
             }
 
-            updateNotification("Загрузка модели...")
+            updateNotification("Загрузка модели в память...")
             model = Model(modelDir.absolutePath)
             recognizer = Recognizer(model, SAMPLE_RATE)
             startListening()
+            updateNotification("Слушаю «$keyword»")
         } catch (e: Exception) {
             Log.e(TAG, "Ошибка инициализации Vosk", e)
             updateNotification("Ошибка: не удалось загрузить модель")
@@ -93,7 +90,6 @@ class HotwordService : Service() {
 
     private fun downloadAndUnzipModel(targetDir: File) {
         val zipFile = File(filesDir, "model.zip")
-        // 1. Скачивание
         val url = URL(MODEL_URL)
         val connection = url.openConnection() as HttpURLConnection
         connection.connect()
@@ -103,15 +99,13 @@ class HotwordService : Service() {
         output.close()
         input.close()
 
-        // 2. Распаковка
         val zipInputStream = ZipInputStream(FileInputStream(zipFile))
         var entry = zipInputStream.nextEntry
-        val buffer = ByteArray(1024)
+        val buffer = ByteArray(8192)
         while (entry != null) {
             val fileName = entry.name
-            // Пропускаем корневую папку, чтобы распаковать содержимое сразу в targetDir
             if (!entry.isDirectory && fileName.contains("/")) {
-                val newFileName = fileName.substringAfter("/") // Берем только часть после первой папки
+                val newFileName = fileName.substringAfter("/")
                 if (newFileName.isNotEmpty()) {
                     val newFile = File(targetDir, newFileName)
                     newFile.parentFile?.mkdirs()
@@ -127,13 +121,12 @@ class HotwordService : Service() {
             entry = zipInputStream.nextEntry
         }
         zipInputStream.close()
-        zipFile.delete() // Удаляем архив после распаковки
+        zipFile.delete()
     }
 
     private fun updateNotification(text: String) {
         val nm = getSystemService(NotificationManager::class.java)
-        val n = buildNotification(text)
-        nm.notify(NOTIF_ID, n)
+        nm.notify(NOTIF_ID, buildNotification(text))
     }
 
     private fun createChannel() {
@@ -152,7 +145,7 @@ class HotwordService : Service() {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
         }
-        return b.setContentTitle("Слушаю «$keyword»")
+        return b.setContentTitle("Голосовой запуск")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
@@ -239,6 +232,7 @@ class HotwordService : Service() {
             }
             try { startActivity(web) } catch (_: Exception) {}
         }
+        
         handler.postDelayed({
             if (running) {
                 speechService?.stop()
@@ -248,6 +242,7 @@ class HotwordService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+
     override fun onDestroy() {
         running = false
         handler.removeCallbacksAndMessages(null)
@@ -258,5 +253,6 @@ class HotwordService : Service() {
         wakeLock?.let { if (it.isHeld) it.release() }
         super.onDestroy()
     }
+
     override fun onBind(intent: Intent?): IBinder? = null
 }
