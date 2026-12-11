@@ -30,7 +30,7 @@ class MainActivity : AppCompatActivity() {
 
         val prefs = getSharedPreferences("hotword", MODE_PRIVATE)
         etKeyword.setText(prefs.getString("keyword", "алиса"))
-        etPackage.setText(prefs.getString("package", "ru.yandex.searchplugin"))
+        etPackage.setText(prefs.getString("package", "com.yandex.alice"))
 
         findViewById<Button>(R.id.btnStart).setOnClickListener {
             savePrefs()
@@ -47,7 +47,7 @@ class MainActivity : AppCompatActivity() {
     private fun savePrefs() {
         getSharedPreferences("hotword", MODE_PRIVATE).edit()
             .putString("keyword", etKeyword.text.toString().ifBlank { "алиса" }.lowercase().trim())
-            .putString("package", etPackage.text.toString().ifBlank { "ru.yandex.searchplugin" }.trim())
+            .putString("package", etPackage.text.toString().ifBlank { "com.yandex.alice" }.trim())
             .apply()
     }
 
