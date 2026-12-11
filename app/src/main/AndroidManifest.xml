@@ -33,9 +33,11 @@
             </intent-filter>
         </activity>
 
+        <!-- ВОТ ЗДЕСЬ МЫ ДОБАВИЛИ ВАЖНУЮ СТРОКУ -->
         <service
             android:name=".HotwordService"
             android:exported="false"
+            android:stopWithTask="false" 
             android:foregroundServiceType="microphone" />
     </application>
 </manifest>
