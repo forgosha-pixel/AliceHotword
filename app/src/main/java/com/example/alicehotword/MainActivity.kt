@@ -1,6 +1,7 @@
 package com.example.alicehotword
 
 import android.Manifest
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -19,7 +20,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvStatus: TextView
 
     private val REQ_MIC = 101
-    private val REQ_NOTIF = 102
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -40,10 +40,46 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnStop).setOnClickListener {
             stopService(Intent(this, HotwordService::class.java))
             tvStatus.text = "Остановлено"
-            Toast.makeText(this, "Сервис остановлен", Toast.LENGTH_SHORT).show()
+        }
+
+        // Кнопка выбора приложения
+        findViewById<Button>(R.id.btnSelectApp).setOnClickListener {
+            showAppSelectionDialog()
         }
 
         ensurePermissions()
+    }
+
+    private fun showAppSelectionDialog() {
+        val pm = packageManager
+        val mainIntent = Intent(Intent.ACTION_MAIN, null)
+        mainIntent.addCategory(Intent.CATEGORY_LAUNCHER)
+        
+        // Получаем список всех приложений с иконками на рабочем столе
+        val resolvedInfos = pm.queryIntentActivities(mainIntent, 0)
+        resolvedInfos.sortBy { it.loadLabel(pm).toString() }
+
+        val appNames = mutableListOf<String>()
+        val packageNames = mutableListOf<String>()
+
+        for (info in resolvedInfos) {
+            val appName = info.loadLabel(pm).toString()
+            val pkgName = info.activityInfo.packageName
+            if (pkgName != packageName) { // Исключаем наше приложение
+                appNames.add(appName)
+                packageNames.add(pkgName)
+            }
+        }
+
+        val builder = AlertDialog.Builder(this)
+        builder.setTitle("Выберите приложение")
+        builder.setItems(appNames.toTypedArray()) { _, which ->
+            val selectedPkg = packageNames[which]
+            val selectedName = appNames[which]
+            etPackage.setText(selectedPkg)
+            Toast.makeText(this, "Выбрано: $selectedName", Toast.LENGTH_SHORT).show()
+        }
+        builder.show()
     }
 
     private fun savePrefs() {
@@ -54,20 +90,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun ensurePermissions() {
-        val permissions = mutableListOf<String>()
-        
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            permissions.add(Manifest.permission.RECORD_AUDIO)
-        }
-        
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            permissions.add(Manifest.permission.POST_NOTIFICATIONS)
-        }
-
-        if (permissions.isNotEmpty()) {
-            requestPermissions(permissions.toTypedArray(), REQ_MIC)
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
         }
     }
 
@@ -95,13 +120,9 @@ class MainActivity : AppCompatActivity() {
         requestCode: Int, permissions: Array<String>, grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQ_MIC) {
-            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                // Если дали микрофон, проверяем уведомления
-                ensurePermissionsAndStart()
-            } else {
-                tvStatus.text = "Нет разрешения на микрофон"
-            }
+        if (requestCode == REQ_MIC && grantResults.isNotEmpty() &&
+            grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            startHotwordService()
         }
     }
 }
