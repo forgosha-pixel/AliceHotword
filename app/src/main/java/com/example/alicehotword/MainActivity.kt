@@ -19,6 +19,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvStatus: TextView
 
     private val REQ_MIC = 101
+    private val REQ_NOTIF = 102
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -34,14 +35,15 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.btnStart).setOnClickListener {
             savePrefs()
-            ensureMicAndStart()
+            ensurePermissionsAndStart()
         }
         findViewById<Button>(R.id.btnStop).setOnClickListener {
             stopService(Intent(this, HotwordService::class.java))
             tvStatus.text = "Остановлено"
+            Toast.makeText(this, "Сервис остановлен", Toast.LENGTH_SHORT).show()
         }
 
-        ensureMicPermission()
+        ensurePermissions()
     }
 
     private fun savePrefs() {
@@ -51,18 +53,27 @@ class MainActivity : AppCompatActivity() {
             .apply()
     }
 
-    private fun ensureMicPermission() {
+    private fun ensurePermissions() {
+        val permissions = mutableListOf<String>()
+        
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-            != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            permissions.add(Manifest.permission.RECORD_AUDIO)
+        }
+        
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            permissions.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+
+        if (permissions.isNotEmpty()) {
+            requestPermissions(permissions.toTypedArray(), REQ_MIC)
         }
     }
 
-    private fun ensureMicAndStart() {
+    private fun ensurePermissionsAndStart() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-            != PackageManager.PERMISSION_GRANTED) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
         } else {
             startHotwordService()
@@ -84,11 +95,13 @@ class MainActivity : AppCompatActivity() {
         requestCode: Int, permissions: Array<String>, grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQ_MIC && grantResults.isNotEmpty() &&
-            grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-            startHotwordService()
-        } else if (requestCode == REQ_MIC) {
-            tvStatus.text = "Нет разрешения на микрофон"
+        if (requestCode == REQ_MIC) {
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                // Если дали микрофон, проверяем уведомления
+                ensurePermissionsAndStart()
+            } else {
+                tvStatus.text = "Нет разрешения на микрофон"
+            }
         }
     }
 }
