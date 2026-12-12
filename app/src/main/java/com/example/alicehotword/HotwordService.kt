@@ -13,6 +13,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.Settings
 import android.util.Log
 import org.json.JSONObject
 import org.vosk.Model
@@ -45,8 +46,8 @@ class HotwordService : Service() {
         private const val CHANNEL_ID = "hotword_channel"
         private const val NOTIF_ID = 1
         
-        // Пауза 2 секунды (2000 мс), чтобы микрофон успел передаться Алисе
-        private const val PAUSE_AFTER_LAUNCH_MS = 2000L 
+        // Пауза 3 секунды для надежности передачи микрофона
+        private const val PAUSE_AFTER_LAUNCH_MS = 3000L 
         
         private const val SAMPLE_RATE = 16000.0f
         private const val MODEL_URL = "https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip"
@@ -269,11 +270,20 @@ class HotwordService : Service() {
             }
         }
 
+        // Проверяем, есть ли разрешение на отображение поверх других окон
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+            Log.e(TAG, "Нет разрешения 'Поверх других окон'!")
+            updateNotification("ОШИБКА: Нужно разрешение 'Поверх других окон' в настройках!")
+            // Возвращаемся к прослушиванию, чтобы не зависнуть
+            handler.postDelayed({ if (running) startListening() }, PAUSE_AFTER_LAUNCH_MS)
+            return
+        }
+
         if (launch != null && launchPackageName != null) {
-            // ЗАПУСКАЕМ ОКНО ПРОБУЖДЕНИЯ ВМЕСТО ПРЯМОГО СТАРТА
             val wakeIntent = Intent(this, WakeUpActivity::class.java).apply {
                 putExtra("TARGET_PKG", launchPackageName)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                // Добавляем флаг, чтобы окно появилось поверх всего
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NO_HISTORY)
             }
             try { startActivity(wakeIntent) } catch (e: Exception) { Log.e(TAG, "launch failed", e) }
         } else {
@@ -283,7 +293,7 @@ class HotwordService : Service() {
             try { startActivity(web) } catch (_: Exception) {}
         }
         
-        updateNotification("Запущено! Отдыхаю 2 секунды...")
+        updateNotification("Запущено! Отдыхаю...")
         
         handler.postDelayed({ 
             if (running) startListening() 
