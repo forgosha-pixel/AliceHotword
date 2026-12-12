@@ -40,14 +40,17 @@ class WakeUpActivity : AppCompatActivity() {
             val launch = packageManager.getLaunchIntentForPackage(targetPkg)
             if (launch != null) {
                 launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-                startActivity(launch)
+                try {
+                    startActivity(launch)
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
             }
         }
 
-        // 4. Закрываем наше окно не сразу, а через 1.5 секунды, 
-        // чтобы система успела передать фокус нужному приложению и убрать шторку
+        // 4. Закрываем наше окно через 1 секунду
         Handler(Looper.getMainLooper()).postDelayed({
             finish()
-        }, 1500)
+        }, 1000)
     }
 }
