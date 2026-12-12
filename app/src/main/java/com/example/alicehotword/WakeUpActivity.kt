@@ -28,29 +28,25 @@ class WakeUpActivity : AppCompatActivity() {
             )
         }
 
-        // 2. Пытаемся программно убрать экран блокировки (если нет пин-кода)
+        // 2. Убираем шторку блокировки (свайп вверх)
         val keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             keyguardManager.requestDismissKeyguard(this, null)
         }
 
-        // 3. Запускаем нужное приложение
+        // 3. Запускаем нужное приложение (Алису)
         val targetPkg = intent.getStringExtra("TARGET_PKG")
         if (targetPkg != null) {
             val launch = packageManager.getLaunchIntentForPackage(targetPkg)
             if (launch != null) {
                 launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-                try {
-                    startActivity(launch)
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                }
+                try { startActivity(launch) } catch (e: Exception) {}
             }
         }
 
-        // 4. Закрываем наше окно через 1 секунду
+        // 4. Закрываем наше окно через 1.5 секунды, чтобы оно не мешало
         Handler(Looper.getMainLooper()).postDelayed({
             finish()
-        }, 1000)
+        }, 1500)
     }
 }
