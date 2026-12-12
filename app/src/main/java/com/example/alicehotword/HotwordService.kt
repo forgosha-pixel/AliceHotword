@@ -45,7 +45,7 @@ class HotwordService : Service() {
         private const val CHANNEL_ID = "hotword_channel"
         private const val NOTIF_ID = 1
         
-        // ВОТ ЗДЕСЬ МЫ УМЕНЬШИЛИ ПАУЗУ С 45000 ДО 2000 (2 СЕКУНДЫ)
+        // Пауза 2 секунды (2000 мс), чтобы микрофон успел передаться Алисе
         private const val PAUSE_AFTER_LAUNCH_MS = 2000L 
         
         private const val SAMPLE_RATE = 16000.0f
@@ -259,17 +259,23 @@ class HotwordService : Service() {
             "com.yandex.aliceapp"
         )
         
+        var launchPackageName: String? = null
         for (pkg in packagesToTry) {
             val intent = packageManager.getLaunchIntentForPackage(pkg)
             if (intent != null) {
                 launch = intent
+                launchPackageName = pkg
                 break
             }
         }
 
-        if (launch != null) {
-            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-            try { startActivity(launch) } catch (e: Exception) { Log.e(TAG, "launch failed", e) }
+        if (launch != null && launchPackageName != null) {
+            // ЗАПУСКАЕМ ОКНО ПРОБУЖДЕНИЯ ВМЕСТО ПРЯМОГО СТАРТА
+            val wakeIntent = Intent(this, WakeUpActivity::class.java).apply {
+                putExtra("TARGET_PKG", launchPackageName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            try { startActivity(wakeIntent) } catch (e: Exception) { Log.e(TAG, "launch failed", e) }
         } else {
             val web = Intent(Intent.ACTION_VIEW, Uri.parse("https://yandex.ru/search/?text=$keyword")).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
