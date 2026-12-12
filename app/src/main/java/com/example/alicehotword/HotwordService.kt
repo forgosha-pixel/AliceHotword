@@ -13,7 +13,6 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
-import android.provider.Settings
 import android.util.Log
 import org.json.JSONObject
 import org.vosk.Model
@@ -45,10 +44,7 @@ class HotwordService : Service() {
         private const val TAG = "HotwordService"
         private const val CHANNEL_ID = "hotword_channel"
         private const val NOTIF_ID = 1
-        
-        // Пауза 3 секунды для надежности передачи микрофона
         private const val PAUSE_AFTER_LAUNCH_MS = 3000L 
-        
         private const val SAMPLE_RATE = 16000.0f
         private const val MODEL_URL = "https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip"
         private const val MODEL_FOLDER_NAME = "vosk-model-small-ru-0.22"
@@ -61,7 +57,6 @@ class HotwordService : Service() {
         targetPackage = prefs.getString("package", "com.yandex.alice") ?: "com.yandex.alice"
 
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-
         createChannel()
         startForeground(NOTIF_ID, buildNotification("Подготовка..."))
 
@@ -129,11 +124,6 @@ class HotwordService : Service() {
         zipFile.delete()
     }
 
-    private fun updateNotification(text: String) {
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.notify(NOTIF_ID, buildNotification(text))
-    }
-
     private fun createChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(NotificationManager::class.java)
@@ -157,6 +147,11 @@ class HotwordService : Service() {
             .build()
     }
 
+    private fun updateNotification(text: String) {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.notify(NOTIF_ID, buildNotification(text))
+    }
+
     private fun stopListening() {
         if (!isListening) return
         isListening = false
@@ -177,7 +172,6 @@ class HotwordService : Service() {
         }
 
         stopListening() 
-        
         audioManager?.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
 
         try {
@@ -191,9 +185,7 @@ class HotwordService : Service() {
                         try {
                             val json = JSONObject(hypothesis)
                             val text = json.optString("partial", "").lowercase()
-                            if (text.contains(keyword)) {
-                                trigger()
-                            }
+                            if (text.contains(keyword)) trigger()
                         } catch (e: Exception) {}
                     }
                 }
@@ -202,9 +194,7 @@ class HotwordService : Service() {
                         try {
                             val json = JSONObject(hypothesis)
                             val text = json.optString("text", "").lowercase()
-                            if (text.contains(keyword)) {
-                                trigger()
-                            }
+                            if (text.contains(keyword)) trigger()
                         } catch (e: Exception) {}
                     }
                 }
@@ -251,7 +241,7 @@ class HotwordService : Service() {
         )
         screenWakeLock.acquire(5000)
 
-        var launch: Intent? = null
+        var launchPackageName: String? = null
         val packagesToTry = listOf(
             targetPackage,
             "com.yandex.alice", 
@@ -260,30 +250,18 @@ class HotwordService : Service() {
             "com.yandex.aliceapp"
         )
         
-        var launchPackageName: String? = null
         for (pkg in packagesToTry) {
-            val intent = packageManager.getLaunchIntentForPackage(pkg)
-            if (intent != null) {
-                launch = intent
+            if (packageManager.getLaunchIntentForPackage(pkg) != null) {
                 launchPackageName = pkg
                 break
             }
         }
 
-        // Проверяем, есть ли разрешение на отображение поверх других окон
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
-            Log.e(TAG, "Нет разрешения 'Поверх других окон'!")
-            updateNotification("ОШИБКА: Нужно разрешение 'Поверх других окон' в настройках!")
-            // Возвращаемся к прослушиванию, чтобы не зависнуть
-            handler.postDelayed({ if (running) startListening() }, PAUSE_AFTER_LAUNCH_MS)
-            return
-        }
-
-        if (launch != null && launchPackageName != null) {
+        if (launchPackageName != null) {
+            // Прямой запуск нашего окна пробуждения
             val wakeIntent = Intent(this, WakeUpActivity::class.java).apply {
                 putExtra("TARGET_PKG", launchPackageName)
-                // Добавляем флаг, чтобы окно появилось поверх всего
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NO_HISTORY)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             }
             try { startActivity(wakeIntent) } catch (e: Exception) { Log.e(TAG, "launch failed", e) }
         } else {
