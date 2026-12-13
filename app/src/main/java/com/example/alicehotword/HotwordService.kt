@@ -3,6 +3,7 @@ package com.example.alicehotword
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -43,7 +44,9 @@ class HotwordService : Service() {
     companion object {
         private const val TAG = "HotwordService"
         private const val CHANNEL_ID = "hotword_channel"
+        private const val WAKEUP_CHANNEL_ID = "wakeup_channel"
         private const val NOTIF_ID = 1
+        private const val WAKEUP_NOTIF_ID = 2
         private const val PAUSE_AFTER_LAUNCH_MS = 3000L 
         private const val SAMPLE_RATE = 16000.0f
         private const val MODEL_URL = "https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip"
@@ -57,7 +60,7 @@ class HotwordService : Service() {
         targetPackage = prefs.getString("package", "com.yandex.alice") ?: "com.yandex.alice"
 
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        createChannel()
+        createChannels()
         startForeground(NOTIF_ID, buildNotification("Подготовка..."))
 
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -124,12 +127,17 @@ class HotwordService : Service() {
         zipFile.delete()
     }
 
-    private fun createChannel() {
+    private fun createChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(NotificationManager::class.java)
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL_ID, "Hotword", NotificationManager.IMPORTANCE_LOW)
             )
+            val wakeupChannel = NotificationChannel(WAKEUP_CHANNEL_ID, "WakeUp", NotificationManager.IMPORTANCE_HIGH).apply {
+                setBypassDnd(true)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
+            nm.createNotificationChannel(wakeupChannel)
         }
     }
 
@@ -205,9 +213,7 @@ class HotwordService : Service() {
                     }
                 }
                 override fun onError(exception: Exception?) {
-                    Log.e(TAG, "Ошибка Vosk: ${exception?.message}")
                     isListening = false
-                    updateNotification("Сбой микрофона. Жду...")
                     handler.postDelayed({ 
                         stopListening()
                         startListening() 
@@ -222,7 +228,6 @@ class HotwordService : Service() {
             })
             updateNotification("Слушаю «$keyword»")
         } catch (e: Exception) {
-            Log.e(TAG, "Не удалось запустить SpeechService", e)
             isListening = false
             handler.postDelayed({ startListening() }, 2000)
         }
@@ -231,7 +236,6 @@ class HotwordService : Service() {
     private fun trigger() {
         stopListening()
         audioManager?.abandonAudioFocus(null)
-        
         pausedUntil = System.currentTimeMillis() + PAUSE_AFTER_LAUNCH_MS
         
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -258,12 +262,7 @@ class HotwordService : Service() {
         }
 
         if (launchPackageName != null) {
-            // Прямой запуск нашего окна пробуждения
-            val wakeIntent = Intent(this, WakeUpActivity::class.java).apply {
-                putExtra("TARGET_PKG", launchPackageName)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            }
-            try { startActivity(wakeIntent) } catch (e: Exception) { Log.e(TAG, "launch failed", e) }
+            showFullScreenNotification(launchPackageName)
         } else {
             val web = Intent(Intent.ACTION_VIEW, Uri.parse("https://yandex.ru/search/?text=$keyword")).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -272,10 +271,38 @@ class HotwordService : Service() {
         }
         
         updateNotification("Запущено! Отдыхаю...")
-        
-        handler.postDelayed({ 
-            if (running) startListening() 
-        }, PAUSE_AFTER_LAUNCH_MS)
+        handler.postDelayed({ if (running) startListening() }, PAUSE_AFTER_LAUNCH_MS)
+    }
+
+    private fun showFullScreenNotification(targetPkg: String) {
+        val launchIntent = Intent(this, WakeUpActivity::class.java).apply {
+            putExtra("TARGET_PKG", targetPkg)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+
+        val pendingIntent = PendingIntent.getActivity(
+            this, 0, launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, WAKEUP_CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+
+        val notification = b
+            .setContentTitle("Активация")
+            .setContentText("Открываю $targetPkg...")
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentIntent(pendingIntent)
+            .setFullScreenIntent(pendingIntent, true)
+            .setAutoCancel(true)
+            .build()
+
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.notify(WAKEUP_NOTIF_ID, notification)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
