@@ -1,5 +1,6 @@
 package com.example.alicehotword
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -8,6 +9,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Color
 import android.graphics.PixelFormat
 import android.media.AudioManager
 import android.os.Build
@@ -17,6 +19,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
+import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import org.json.JSONArray
@@ -43,6 +46,7 @@ class HotwordService : Service() {
     private var isListening = false
 
     private var audioManager: AudioManager? = null
+    private var overlayView: View? = null
     private val commands = mutableListOf<Pair<String, String>>()
 
     companion object {
@@ -76,8 +80,52 @@ class HotwordService : Service() {
             acquire()
         }
 
+        // Создаём постоянное невидимое окно для обхода блокировки фонового запуска
+        setupInvisibleOverlay()
+
         Thread { initVosk() }.start()
         running = true
+    }
+
+    private fun setupInvisibleOverlay() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Settings.canDrawOverlays(this)) {
+            try {
+                val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                val v = View(this)
+                // 1% непрозрачности — глазом не видно, но система считает окно видимым
+                v.setBackgroundColor(Color.argb(1, 0, 0, 0))
+                val params = WindowManager.LayoutParams(
+                    4, 4,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    PixelFormat.TRANSLUCENT
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.START
+                    x = 0
+                    y = 0
+                    alpha = 0.01f
+                }
+                wm.addView(v, params)
+                overlayView = v
+                Log.d(TAG, "Permanent invisible overlay added")
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to add permanent overlay", e)
+            }
+        } else {
+            Log.w(TAG, "No SYSTEM_ALERT_WINDOW permission")
+        }
+    }
+
+    private fun removeInvisibleOverlay() {
+        overlayView?.let {
+            try {
+                val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                wm.removeView(it)
+            } catch (e: Exception) {}
+        }
+        overlayView = null
     }
 
     private fun normalize(s: String): String {
@@ -309,7 +357,7 @@ class HotwordService : Service() {
         screenWakeLock.acquire(5000)
 
         if (pm.isInteractive) {
-            launchFromBackgroundWithOverlay(targetPkg)
+            launchDirect(targetPkg)
         } else {
             showFullScreenNotification(targetPkg)
         }
@@ -321,41 +369,52 @@ class HotwordService : Service() {
         }, PAUSE_AFTER_LAUNCH_MS)
     }
 
-    // ГЛАВНЫЙ ТРЮК: добавляем невидимый оверлей 1x1, потом запускаем Activity
-    private fun launchFromBackgroundWithOverlay(targetPkg: String) {
+    private fun launchDirect(targetPkg: String) {
         val wakeIntent = Intent(this, WakeUpActivity::class.java).apply {
             putExtra("TARGET_PKG", targetPkg)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
 
+        if (overlayView != null) {
+            // Постоянный оверлей уже висит и отрисован — BAL разрешён
+            try {
+                startActivity(wakeIntent)
+                Log.d(TAG, "Direct start via permanent overlay")
+                return
+            } catch (e: Exception) {
+                Log.e(TAG, "Direct start failed", e)
+            }
+        }
+
+        // Запасной вариант: временный оверлей + задержка
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Settings.canDrawOverlays(this)) {
                 val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-                val overlayView = View(this)
+                val tempOverlay = View(this)
+                tempOverlay.setBackgroundColor(Color.argb(1, 0, 0, 0))
                 val params = WindowManager.LayoutParams(
-                    1, 1,
+                    4, 4,
                     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
                     PixelFormat.TRANSLUCENT
                 )
-                try {
-                    wm.addView(overlayView, params)
-                    Log.d(TAG, "Overlay added for background start")
-                } catch (e: Exception) {
-                    Log.e(TAG, "Overlay add failed", e)
-                }
+                try { wm.addView(tempOverlay, params) } catch (e: Exception) {}
 
                 handler.postDelayed({
-                    try { wm.removeView(overlayView) } catch (e: Exception) {}
-                }, 2000)
+                    try { startActivity(wakeIntent) } catch (e: Exception) {
+                        Log.e(TAG, "Delayed start failed", e)
+                        showFullScreenNotification(targetPkg)
+                    }
+                    handler.postDelayed({
+                        try { wm.removeView(tempOverlay) } catch (e: Exception) {}
+                    }, 3000)
+                }, 400)
             } else {
-                Log.w(TAG, "Нет разрешения 'Поверх других окон' — фон запуск может быть заблокирован")
+                startActivity(wakeIntent)
             }
-
-            startActivity(wakeIntent)
         } catch (e: Exception) {
-            Log.e(TAG, "Direct launch failed", e)
+            Log.e(TAG, "Fallback launch failed", e)
             showFullScreenNotification(targetPkg)
         }
     }
@@ -405,15 +464,14 @@ class HotwordService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // Не даём системе убить сервис при свайпе из недавних
         val restartIntent = Intent(applicationContext, HotwordService::class.java)
         val pendingIntent = PendingIntent.getService(
             this, 1, restartIntent,
             PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
         )
-        val alarmManager = getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
+        val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
         alarmManager.set(
-            android.app.AlarmManager.ELAPSED_REALTIME,
+            AlarmManager.ELAPSED_REALTIME,
             android.os.SystemClock.elapsedRealtime() + 1000,
             pendingIntent
         )
@@ -424,6 +482,7 @@ class HotwordService : Service() {
         running = false
         handler.removeCallbacksAndMessages(null)
         stopListening()
+        removeInvisibleOverlay()
         try { model?.close() } catch (e: Exception) {}
         model = null
         audioManager?.abandonAudioFocus(null)
