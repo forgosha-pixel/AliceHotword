@@ -10,19 +10,25 @@ import android.os.Bundle
 import android.provider.Settings
 import android.widget.Button
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import org.json.JSONArray
+import org.json.JSONObject
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var etKeyword: EditText
     private lateinit var etPackage: EditText
     private lateinit var tvStatus: TextView
+    private lateinit var commandsContainer: LinearLayout
 
     private val REQ_MIC = 101
     private val REQ_OVERLAY = 102
+
+    private val commands = mutableListOf<Pair<String, String>>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -31,13 +37,19 @@ class MainActivity : AppCompatActivity() {
         etKeyword = findViewById(R.id.etKeyword)
         etPackage = findViewById(R.id.etPackage)
         tvStatus = findViewById(R.id.tvStatus)
+        commandsContainer = findViewById(R.id.commandsContainer)
 
-        val prefs = getSharedPreferences("hotword", MODE_PRIVATE)
-        etKeyword.setText(prefs.getString("keyword", "алиса"))
-        etPackage.setText(prefs.getString("package", "com.yandex.alice"))
+        loadCommands()
+        renderCommands()
 
+        findViewById<Button>(R.id.btnSelectApp).setOnClickListener {
+            showAppSelectionDialog()
+        }
+        findViewById<Button>(R.id.btnAddCommand).setOnClickListener {
+            addCommand()
+        }
         findViewById<Button>(R.id.btnStart).setOnClickListener {
-            savePrefs()
+            saveCommands()
             checkPermissionsAndStart()
         }
         findViewById<Button>(R.id.btnStop).setOnClickListener {
@@ -45,39 +57,96 @@ class MainActivity : AppCompatActivity() {
             tvStatus.text = "Остановлено"
         }
 
-        findViewById<Button>(R.id.btnSelectApp).setOnClickListener {
-            showAppSelectionDialog()
-        }
-
         ensureMicPermission()
     }
 
-    // ПРОВЕРКА ВСЕХ РАЗРЕШЕНИЙ
-    private fun checkPermissionsAndStart() {
-        // 1. Проверяем микрофон
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
+    private fun loadCommands() {
+        val prefs = getSharedPreferences("hotword", MODE_PRIVATE)
+        val json = prefs.getString("commands_v1", "[]")
+        commands.clear()
+        try {
+            val arr = JSONArray(json)
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val phrase = obj.getString("phrase").lowercase().trim()
+                val pkg = obj.getString("pkg").trim()
+                if (phrase.isNotEmpty() && pkg.isNotEmpty()) {
+                    commands.add(phrase to pkg)
+                }
+            }
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun saveCommands() {
+        val arr = JSONArray()
+        for ((phrase, pkg) in commands) {
+            val obj = JSONObject()
+            obj.put("phrase", phrase)
+            obj.put("pkg", pkg)
+            arr.put(obj)
+        }
+        getSharedPreferences("hotword", MODE_PRIVATE).edit()
+            .putString("commands_v1", arr.toString())
+            .apply()
+    }
+
+    private fun renderCommands() {
+        commandsContainer.removeAllViews()
+        if (commands.isEmpty()) {
+            val tv = TextView(this).apply {
+                text = "Команды не добавлены"
+                setPadding(0, 8, 0, 8)
+            }
+            commandsContainer.addView(tv)
             return
         }
+        for ((index, cmd) in commands.withIndex()) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, 8, 0, 8)
+            }
+            val tv = TextView(this).apply {
+                text = "«${cmd.first}» → ${cmd.second}"
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val btnDel = Button(this).apply {
+                text = "X"
+                setOnClickListener {
+                    commands.removeAt(index)
+                    saveCommands()
+                    renderCommands()
+                }
+            }
+            row.addView(tv)
+            row.addView(btnDel)
+            commandsContainer.addView(row)
+        }
+    }
 
-        // 2. Проверяем разрешение "Поверх других приложений"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
-            Toast.makeText(this, "Нужно разрешение 'Поверх других приложений'!", Toast.LENGTH_LONG).show()
-            val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
-            startActivityForResult(intent, REQ_OVERLAY)
+    private fun addCommand() {
+        val phrase = etKeyword.text.toString().lowercase().trim()
+        val pkg = etPackage.text.toString().trim()
+        if (phrase.isEmpty() || pkg.isEmpty()) {
+            Toast.makeText(this, "Введите фразу и выберите приложение", Toast.LENGTH_SHORT).show()
             return
         }
-
-        // Если всё есть - запускаем
-        startHotwordService()
+        val existingIndex = commands.indexOfFirst { it.first == phrase }
+        if (existingIndex >= 0) {
+            commands[existingIndex] = phrase to pkg
+        } else {
+            commands.add(phrase to pkg)
+        }
+        saveCommands()
+        renderCommands()
+        etKeyword.setText("")
+        Toast.makeText(this, "Команда добавлена", Toast.LENGTH_SHORT).show()
     }
 
     private fun showAppSelectionDialog() {
         val pm = packageManager
         val mainIntent = Intent(Intent.ACTION_MAIN, null)
         mainIntent.addCategory(Intent.CATEGORY_LAUNCHER)
-        
         val resolvedInfos = pm.queryIntentActivities(mainIntent, 0)
         resolvedInfos.sortBy { it.loadLabel(pm).toString() }
 
@@ -104,11 +173,34 @@ class MainActivity : AppCompatActivity() {
         builder.show()
     }
 
-    private fun savePrefs() {
-        getSharedPreferences("hotword", MODE_PRIVATE).edit()
-            .putString("keyword", etKeyword.text.toString().ifBlank { "алиса" }.lowercase().trim())
-            .putString("package", etPackage.text.toString().ifBlank { "com.yandex.alice" }.trim())
-            .apply()
+    private fun checkPermissionsAndStart() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
+            return
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "Нужно разрешение 'Поверх других приложений'!", Toast.LENGTH_LONG).show()
+            val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+            startActivityForResult(intent, REQ_OVERLAY)
+            return
+        }
+
+        if (commands.isEmpty()) {
+            val phrase = etKeyword.text.toString().lowercase().trim()
+            val pkg = etPackage.text.toString().trim()
+            if (phrase.isNotEmpty() && pkg.isNotEmpty()) {
+                commands.add(phrase to pkg)
+                saveCommands()
+                renderCommands()
+            } else {
+                Toast.makeText(this, "Добавьте хотя бы одну команду", Toast.LENGTH_SHORT).show()
+                return
+            }
+        }
+
+        startHotwordService()
     }
 
     private fun ensureMicPermission() {
@@ -125,25 +217,22 @@ class MainActivity : AppCompatActivity() {
         } else {
             startService(intent)
         }
-        tvStatus.text = "Слушаю «${etKeyword.text}» — говори"
+        tvStatus.text = "Слушаю команды..."
         Toast.makeText(this, "Сервис запущен", Toast.LENGTH_SHORT).show()
     }
 
-    override fun onRequestPermissionsResult(
-        requestCode: Int, permissions: Array<String>, grantResults: IntArray
-    ) {
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQ_MIC) {
-            checkPermissionsAndStart() // Идем дальше по проверкам
+            checkPermissionsAndStart()
         }
     }
 
-    // Когда вернешься из настроек, приложение проверит, включил ли ты разрешение
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQ_OVERLAY) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Settings.canDrawOverlays(this)) {
-                checkPermissionsAndStart() // Если включил - запускаем!
+                checkPermissionsAndStart()
             } else {
                 tvStatus.text = "Без разрешения 'Поверх окон' не будет работать в фоне!"
             }
