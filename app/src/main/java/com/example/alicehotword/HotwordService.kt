@@ -11,7 +11,11 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.media.AudioAttributes
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -26,8 +30,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
-import org.vosk.android.RecognitionListener
-import org.vosk.android.SpeechService
 import java.io.*
 import java.net.HttpURLConnection
 import java.net.URL
@@ -36,15 +38,15 @@ import java.util.zip.ZipInputStream
 class HotwordService : Service() {
 
     private var model: Model? = null
-    private var speechService: SpeechService? = null
     private var recognizer: Recognizer? = null
+    private var audioRecord: AudioRecord? = null
+    private var recordingThread: Thread? = null
 
     private val handler = Handler(Looper.getMainLooper())
     private var wakeLock: PowerManager.WakeLock? = null
     private var running = false
+    private var isRecording = false
     private var pausedUntil = 0L
-    private var isListening = false
-    private var errorCount = 0
 
     private var audioManager: AudioManager? = null
     private var overlayView: View? = null
@@ -56,8 +58,8 @@ class HotwordService : Service() {
         private const val WAKEUP_CHANNEL_ID = "wakeup_channel"
         private const val NOTIF_ID = 1
         private const val WAKEUP_NOTIF_ID = 2
-        private const val PAUSE_AFTER_LAUNCH_MS = 3000L
-        private const val SAMPLE_RATE = 16000.0f
+        private const val PAUSE_AFTER_LAUNCH_MS = 3500L
+        private const val SAMPLE_RATE = 16000
         private const val MODEL_URL = "https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip"
         private const val MODEL_FOLDER_NAME = "vosk-model-small-ru-0.22"
     }
@@ -83,8 +85,8 @@ class HotwordService : Service() {
 
         setupInvisibleOverlay()
 
-        Thread { initVosk() }.start()
         running = true
+        Thread { initVosk() }.start()
     }
 
     private fun setupInvisibleOverlay() {
@@ -108,12 +110,9 @@ class HotwordService : Service() {
                 }
                 wm.addView(v, params)
                 overlayView = v
-                Log.d(TAG, "Permanent invisible overlay added")
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to add permanent overlay", e)
             }
-        } else {
-            Log.w(TAG, "No SYSTEM_ALERT_WINDOW permission")
         }
     }
 
@@ -162,7 +161,8 @@ class HotwordService : Service() {
             }
             updateNotification("Загрузка модели в память...")
             model = Model(modelDir.absolutePath)
-            handler.post { startListening() }
+            recognizer = Recognizer(model, SAMPLE_RATE.toFloat())
+            startRawRecording()
         } catch (e: Exception) {
             Log.e(TAG, "Ошибка инициализации Vosk", e)
             updateNotification("Ошибка: не удалось загрузить модель")
@@ -205,6 +205,90 @@ class HotwordService : Service() {
         zipFile.delete()
     }
 
+    private fun startRawRecording() {
+        if (isRecording) return
+
+        val minBuf = AudioRecord.getMinBufferSize(
+            SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        )
+        val bufSize = maxOf(minBuf * 2, 8192)
+
+        val format = AudioFormat.Builder()
+            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .setSampleRate(SAMPLE_RATE)
+            .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+            .build()
+
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+
+        audioRecord = AudioRecord.Builder()
+            .setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+            .setAudioFormat(format)
+            .setBufferSizeInBytes(bufSize)
+            .setAudioAttributes(attrs)
+            .build()
+
+        if (audioRecord?.state != AudioRecord.STATE_INITIALIZED) {
+            Log.e(TAG, "AudioRecord не инициализирован")
+            updateNotification("Ошибка микрофона")
+            handler.postDelayed({ if (running) startRawRecording() }, 3000)
+            return
+        }
+
+        audioRecord?.startRecording()
+        isRecording = true
+        updateNotification("Слушаю команды...")
+
+        recordingThread = Thread {
+            val buffer = ByteArray(bufSize)
+            while (running && isRecording) {
+                val read = try {
+                    audioRecord?.read(buffer, 0, buffer.size) ?: -1
+                } catch (e: Exception) {
+                    Log.e(TAG, "Ошибка чтения AudioRecord", e)
+                    -1
+                }
+
+                if (read > 0) {
+                    val rec = recognizer ?: continue
+                    try {
+                        val isFinal = rec.acceptWaveForm(buffer, read)
+                        val jsonText = if (isFinal) rec.result else rec.partialResult
+                        val obj = JSONObject(jsonText)
+                        val text = if (isFinal) obj.optString("text", "") else obj.optString("partial", "")
+
+                        if (text.isNotEmpty() && System.currentTimeMillis() >= pausedUntil) {
+                            val pkg = findMatch(text)
+                            if (pkg != null) {
+                                try { rec.reset() } catch (_: Exception) {}
+                                handler.post { trigger(pkg) }
+                            } else if (isFinal) {
+                                updateNotification("Слышу: $text")
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Ошибка распознавания", e)
+                    }
+                } else if (read < 0) {
+                    Thread.sleep(50)
+                }
+            }
+        }.apply { start() }
+    }
+
+    private fun findMatch(text: String): String? {
+        val normalized = normalize(text)
+        for ((phrase, pkg) in commands) {
+            if (normalized.contains(phrase)) return pkg
+        }
+        return null
+    }
+
     private fun createChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(NotificationManager::class.java)
@@ -238,133 +322,8 @@ class HotwordService : Service() {
         nm.notify(NOTIF_ID, buildNotification(text))
     }
 
-    private fun stopListening() {
-        if (!isListening) return
-        isListening = false
-        try { speechService?.stop() } catch (e: Exception) {}
-        try { speechService?.shutdown() } catch (e: Exception) {}
-        speechService = null
-        try { recognizer?.close() } catch (e: Exception) {}
-        recognizer = null
-    }
-
-    private fun findMatch(text: String): String? {
-        val normalized = normalize(text)
-        for ((phrase, pkg) in commands) {
-            if (normalized.contains(phrase)) return pkg
-        }
-        return null
-    }
-
-    private fun startListening() {
-        if (!running || model == null || isListening) return
-
-        if (System.currentTimeMillis() < pausedUntil) {
-            val timeLeft = pausedUntil - System.currentTimeMillis()
-            handler.postDelayed({ startListening() }, timeLeft + 500)
-            return
-        }
-
-        stopListening()
-
-        try {
-            recognizer = Recognizer(model, SAMPLE_RATE)
-            speechService = SpeechService(recognizer, SAMPLE_RATE)
-            isListening = true
-            errorCount = 0
-
-            speechService?.startListening(object : RecognitionListener {
-                override fun onPartialResult(hypothesis: String?) {
-                    if (hypothesis != null) {
-                        try {
-                            val json = JSONObject(hypothesis)
-                            val text = json.optString("partial", "")
-                            if (System.currentTimeMillis() < pausedUntil) return
-                            val pkg = findMatch(text)
-                            if (pkg != null) {
-                                trigger(pkg)
-                            } else if (text.isNotEmpty()) {
-                                updateNotification("Слышу: $text")
-                            }
-                        } catch (e: Exception) {}
-                    }
-                }
-
-                override fun onResult(hypothesis: String?) {
-                    if (hypothesis != null) {
-                        try {
-                            val json = JSONObject(hypothesis)
-                            val text = json.optString("text", "")
-                            if (System.currentTimeMillis() < pausedUntil) return
-                            val pkg = findMatch(text)
-                            if (pkg != null) trigger(pkg)
-                        } catch (e: Exception) {}
-                    }
-                }
-
-                override fun onFinalResult(hypothesis: String?) {
-                    // Vosk завершил распознавание и остановился
-                    var matchedPkg: String? = null
-                    if (hypothesis != null) {
-                        try {
-                            val json = JSONObject(hypothesis)
-                            val text = json.optString("text", "")
-                            if (System.currentTimeMillis() >= pausedUntil) {
-                                matchedPkg = findMatch(text)
-                            }
-                        } catch (e: Exception) {}
-                    }
-                    stopListening()
-                    if (matchedPkg != null) {
-                        trigger(matchedPkg)
-                    } else if (running) {
-                        val delay = if (System.currentTimeMillis() < pausedUntil) {
-                            pausedUntil - System.currentTimeMillis() + 500
-                        } else {
-                            300L
-                        }
-                        handler.postDelayed({ if (running) startListening() }, delay)
-                    }
-                }
-
-                override fun onError(exception: Exception?) {
-                    Log.e(TAG, "Ошибка Vosk: ${exception?.message}")
-                    isListening = false
-                    errorCount++
-                    val delay = when {
-                        errorCount > 5 -> 10000L
-                        errorCount > 3 -> 5000L
-                        else -> 2000L
-                    }
-                    updateNotification("Сбой микрофона (попытка $errorCount). Жду ${delay/1000} сек...")
-                    handler.postDelayed({
-                        stopListening()
-                        startListening()
-                    }, delay)
-                }
-
-                override fun onTimeout() {
-                    stopListening()
-                    if (running) {
-                        val delay = if (System.currentTimeMillis() < pausedUntil) {
-                            pausedUntil - System.currentTimeMillis() + 500
-                        } else {
-                            300L
-                        }
-                        handler.postDelayed({ if (running) startListening() }, delay)
-                    }
-                }
-            })
-            updateNotification("Слушаю команды...")
-        } catch (e: Exception) {
-            Log.e(TAG, "Не удалось запустить SpeechService", e)
-            isListening = false
-            handler.postDelayed({ startListening() }, 2000)
-        }
-    }
-
     private fun trigger(targetPkg: String) {
-        // НЕ останавливаем Vosk! Просто ставим паузу, чтобы не сработать на эхо
+        // НЕ останавливаем запись! Просто ставим паузу, чтобы не сработать на эхо
         pausedUntil = System.currentTimeMillis() + PAUSE_AFTER_LAUNCH_MS
 
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -392,7 +351,6 @@ class HotwordService : Service() {
         if (overlayView != null) {
             try {
                 startActivity(wakeIntent)
-                Log.d(TAG, "Direct start via permanent overlay")
                 return
             } catch (e: Exception) {
                 Log.e(TAG, "Direct start failed", e)
@@ -415,7 +373,6 @@ class HotwordService : Service() {
 
                 handler.postDelayed({
                     try { startActivity(wakeIntent) } catch (e: Exception) {
-                        Log.e(TAG, "Delayed start failed", e)
                         showFullScreenNotification(targetPkg)
                     }
                     handler.postDelayed({
@@ -468,8 +425,8 @@ class HotwordService : Service() {
             running = true
             if (model == null) {
                 Thread { initVosk() }.start()
-            } else {
-                startListening()
+            } else if (!isRecording) {
+                startRawRecording()
             }
         }
         return START_STICKY
@@ -492,11 +449,18 @@ class HotwordService : Service() {
 
     override fun onDestroy() {
         running = false
+        isRecording = false
         handler.removeCallbacksAndMessages(null)
-        stopListening()
-        removeInvisibleOverlay()
+        try {
+            audioRecord?.stop()
+            audioRecord?.release()
+        } catch (e: Exception) {}
+        audioRecord = null
+        try { recognizer?.close() } catch (e: Exception) {}
+        recognizer = null
         try { model?.close() } catch (e: Exception) {}
         model = null
+        removeInvisibleOverlay()
         audioManager?.abandonAudioFocus(null)
         wakeLock?.let { if (it.isHeld) it.release() }
         super.onDestroy()
