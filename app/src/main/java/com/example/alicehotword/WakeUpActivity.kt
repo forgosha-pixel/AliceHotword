@@ -9,9 +9,19 @@ import android.view.WindowManager
 import androidx.appcompat.app.AppCompatActivity
 
 class WakeUpActivity : AppCompatActivity() {
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        wakeAndLaunch(intent)
+    }
 
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        wakeAndLaunch(intent)
+    }
+
+    private fun wakeAndLaunch(intent: Intent?) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setTurnScreenOn(true)
             setShowWhenLocked(true)
@@ -30,7 +40,7 @@ class WakeUpActivity : AppCompatActivity() {
             keyguardManager.requestDismissKeyguard(this, null)
         }
 
-        val targetPkg = intent.getStringExtra("TARGET_PKG")
+        val targetPkg = intent?.getStringExtra("TARGET_PKG")
         if (targetPkg != null) {
             val launch = packageManager.getLaunchIntentForPackage(targetPkg)
             if (launch != null) {
