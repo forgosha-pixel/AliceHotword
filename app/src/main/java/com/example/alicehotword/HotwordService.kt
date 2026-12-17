@@ -38,7 +38,6 @@ class HotwordService : Service() {
     private var isListening = false
 
     private var audioManager: AudioManager? = null
-
     private val commands = mutableListOf<Pair<String, String>>()
 
     companion object {
@@ -66,10 +65,15 @@ class HotwordService : Service() {
             acquire()
         }
 
-        Thread {
-            initVosk()
-        }.start()
+        Thread { initVosk() }.start()
         running = true
+    }
+
+    private fun normalize(s: String): String {
+        return s.lowercase()
+            .replace("ё", "е")
+            .replace("ы", "и")
+            .filter { it.isLetterOrDigit() }
     }
 
     private fun loadCommands() {
@@ -80,7 +84,7 @@ class HotwordService : Service() {
             val arr = JSONArray(json)
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
-                val phrase = obj.getString("phrase").lowercase().replace(" ", "")
+                val phrase = normalize(obj.getString("phrase"))
                 val pkg = obj.getString("pkg").trim()
                 if (phrase.isNotEmpty() && pkg.isNotEmpty()) {
                     commands.add(phrase to pkg)
@@ -88,13 +92,6 @@ class HotwordService : Service() {
             }
         } catch (e: Exception) {
             Log.e(TAG, "Ошибка чтения команд", e)
-        }
-        if (commands.isEmpty()) {
-            val phrase = prefs.getString("keyword", "алиса")?.lowercase()?.replace(" ", "") ?: ""
-            val pkg = prefs.getString("package", "com.yandex.alice") ?: ""
-            if (phrase.isNotEmpty() && pkg.isNotEmpty()) {
-                commands.add(phrase to pkg)
-            }
         }
     }
 
@@ -194,11 +191,9 @@ class HotwordService : Service() {
     }
 
     private fun findMatch(text: String): String? {
-        val normalized = text.lowercase().replace(" ", "")
+        val normalized = normalize(text)
         for ((phrase, pkg) in commands) {
-            if (normalized.contains(phrase)) {
-                return pkg
-            }
+            if (normalized.contains(phrase)) return pkg
         }
         return null
     }
@@ -227,10 +222,15 @@ class HotwordService : Service() {
                             val json = JSONObject(hypothesis)
                             val text = json.optString("partial", "")
                             val pkg = findMatch(text)
-                            if (pkg != null) trigger(pkg)
+                            if (pkg != null) {
+                                trigger(pkg)
+                            } else if (text.isNotEmpty()) {
+                                updateNotification("Слышу: $text")
+                            }
                         } catch (e: Exception) {}
                     }
                 }
+
                 override fun onResult(hypothesis: String?) {
                     if (hypothesis != null) {
                         try {
@@ -241,12 +241,25 @@ class HotwordService : Service() {
                         } catch (e: Exception) {}
                     }
                 }
+
                 override fun onFinalResult(hypothesis: String?) {
+                    if (hypothesis != null) {
+                        try {
+                            val json = JSONObject(hypothesis)
+                            val text = json.optString("text", "")
+                            val pkg = findMatch(text)
+                            if (pkg != null) {
+                                trigger(pkg)
+                                return
+                            }
+                        } catch (e: Exception) {}
+                    }
                     if (running && System.currentTimeMillis() >= pausedUntil) {
                         stopListening()
                         startListening()
                     }
                 }
+
                 override fun onError(exception: Exception?) {
                     Log.e(TAG, "Ошибка Vosk: ${exception?.message}")
                     isListening = false
@@ -256,6 +269,7 @@ class HotwordService : Service() {
                         startListening()
                     }, 2000)
                 }
+
                 override fun onTimeout() {
                     if (running && System.currentTimeMillis() >= pausedUntil) {
                         stopListening()
@@ -284,7 +298,23 @@ class HotwordService : Service() {
         )
         screenWakeLock.acquire(5000)
 
-        showFullScreenNotification(targetPkg)
+        val wakeIntent = Intent(this, WakeUpActivity::class.java).apply {
+            putExtra("TARGET_PKG", targetPkg)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NO_HISTORY)
+        }
+
+        if (pm.isInteractive) {
+            // Экран включён — запускаем напрямую
+            try {
+                startActivity(wakeIntent)
+            } catch (e: Exception) {
+                Log.e(TAG, "Direct launch failed", e)
+                showFullScreenNotification(targetPkg)
+            }
+        } else {
+            // Экран выключен — будим через полноэкранное уведомление
+            showFullScreenNotification(targetPkg)
+        }
 
         updateNotification("Запущено: $targetPkg. Отдыхаю...")
 
