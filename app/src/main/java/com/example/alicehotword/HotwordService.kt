@@ -8,13 +8,13 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
-import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
+import org.json.JSONArray
 import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
@@ -35,11 +35,11 @@ class HotwordService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var running = false
     private var pausedUntil = 0L
-    private var isListening = false 
+    private var isListening = false
 
-    private var keyword = "алиса"
-    private var targetPackage = "com.yandex.alice"
     private var audioManager: AudioManager? = null
+
+    private val commands = mutableListOf<Pair<String, String>>()
 
     companion object {
         private const val TAG = "HotwordService"
@@ -47,7 +47,7 @@ class HotwordService : Service() {
         private const val WAKEUP_CHANNEL_ID = "wakeup_channel"
         private const val NOTIF_ID = 1
         private const val WAKEUP_NOTIF_ID = 2
-        private const val PAUSE_AFTER_LAUNCH_MS = 3000L 
+        private const val PAUSE_AFTER_LAUNCH_MS = 3000L
         private const val SAMPLE_RATE = 16000.0f
         private const val MODEL_URL = "https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip"
         private const val MODEL_FOLDER_NAME = "vosk-model-small-ru-0.22"
@@ -55,11 +55,8 @@ class HotwordService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        val prefs = getSharedPreferences("hotword", MODE_PRIVATE)
-        keyword = prefs.getString("keyword", "алиса") ?: "алиса"
-        targetPackage = prefs.getString("package", "com.yandex.alice") ?: "com.yandex.alice"
-
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        loadCommands()
         createChannels()
         startForeground(NOTIF_ID, buildNotification("Подготовка..."))
 
@@ -73,6 +70,32 @@ class HotwordService : Service() {
             initVosk()
         }.start()
         running = true
+    }
+
+    private fun loadCommands() {
+        commands.clear()
+        val prefs = getSharedPreferences("hotword", MODE_PRIVATE)
+        val json = prefs.getString("commands_v1", "[]")
+        try {
+            val arr = JSONArray(json)
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val phrase = obj.getString("phrase").lowercase().replace(" ", "")
+                val pkg = obj.getString("pkg").trim()
+                if (phrase.isNotEmpty() && pkg.isNotEmpty()) {
+                    commands.add(phrase to pkg)
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Ошибка чтения команд", e)
+        }
+        if (commands.isEmpty()) {
+            val phrase = prefs.getString("keyword", "алиса")?.lowercase()?.replace(" ", "") ?: ""
+            val pkg = prefs.getString("package", "com.yandex.alice") ?: ""
+            if (phrase.isNotEmpty() && pkg.isNotEmpty()) {
+                commands.add(phrase to pkg)
+            }
+        }
     }
 
     private fun initVosk() {
@@ -133,11 +156,11 @@ class HotwordService : Service() {
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL_ID, "Hotword", NotificationManager.IMPORTANCE_LOW)
             )
-            val wakeupChannel = NotificationChannel(WAKEUP_CHANNEL_ID, "WakeUp", NotificationManager.IMPORTANCE_HIGH).apply {
-                setBypassDnd(true)
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-            }
-            nm.createNotificationChannel(wakeupChannel)
+            nm.createNotificationChannel(
+                NotificationChannel(WAKEUP_CHANNEL_ID, "WakeUp", NotificationManager.IMPORTANCE_HIGH).apply {
+                    setBypassDnd(true)
+                }
+            )
         }
     }
 
@@ -170,30 +193,41 @@ class HotwordService : Service() {
         recognizer = null
     }
 
+    private fun findMatch(text: String): String? {
+        val normalized = text.lowercase().replace(" ", "")
+        for ((phrase, pkg) in commands) {
+            if (normalized.contains(phrase)) {
+                return pkg
+            }
+        }
+        return null
+    }
+
     private fun startListening() {
         if (!running || model == null || isListening) return
-        
+
         if (System.currentTimeMillis() < pausedUntil) {
             val timeLeft = pausedUntil - System.currentTimeMillis()
             handler.postDelayed({ startListening() }, timeLeft + 500)
             return
         }
 
-        stopListening() 
+        stopListening()
         audioManager?.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
 
         try {
             recognizer = Recognizer(model, SAMPLE_RATE)
             speechService = SpeechService(recognizer, SAMPLE_RATE)
             isListening = true
-            
+
             speechService?.startListening(object : RecognitionListener {
                 override fun onPartialResult(hypothesis: String?) {
                     if (hypothesis != null) {
                         try {
                             val json = JSONObject(hypothesis)
-                            val text = json.optString("partial", "").lowercase()
-                            if (text.contains(keyword)) trigger()
+                            val text = json.optString("partial", "")
+                            val pkg = findMatch(text)
+                            if (pkg != null) trigger(pkg)
                         } catch (e: Exception) {}
                     }
                 }
@@ -201,8 +235,9 @@ class HotwordService : Service() {
                     if (hypothesis != null) {
                         try {
                             val json = JSONObject(hypothesis)
-                            val text = json.optString("text", "").lowercase()
-                            if (text.contains(keyword)) trigger()
+                            val text = json.optString("text", "")
+                            val pkg = findMatch(text)
+                            if (pkg != null) trigger(pkg)
                         } catch (e: Exception) {}
                     }
                 }
@@ -213,10 +248,12 @@ class HotwordService : Service() {
                     }
                 }
                 override fun onError(exception: Exception?) {
+                    Log.e(TAG, "Ошибка Vosk: ${exception?.message}")
                     isListening = false
-                    handler.postDelayed({ 
+                    updateNotification("Сбой микрофона. Жду...")
+                    handler.postDelayed({
                         stopListening()
-                        startListening() 
+                        startListening()
                     }, 2000)
                 }
                 override fun onTimeout() {
@@ -226,18 +263,20 @@ class HotwordService : Service() {
                     }
                 }
             })
-            updateNotification("Слушаю «$keyword»")
+            updateNotification("Слушаю команды...")
         } catch (e: Exception) {
+            Log.e(TAG, "Не удалось запустить SpeechService", e)
             isListening = false
             handler.postDelayed({ startListening() }, 2000)
         }
     }
 
-    private fun trigger() {
+    private fun trigger(targetPkg: String) {
         stopListening()
         audioManager?.abandonAudioFocus(null)
+
         pausedUntil = System.currentTimeMillis() + PAUSE_AFTER_LAUNCH_MS
-        
+
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         val screenWakeLock = pm.newWakeLock(
             PowerManager.FULL_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.ON_AFTER_RELEASE,
@@ -245,33 +284,13 @@ class HotwordService : Service() {
         )
         screenWakeLock.acquire(5000)
 
-        var launchPackageName: String? = null
-        val packagesToTry = listOf(
-            targetPackage,
-            "com.yandex.alice", 
-            "ru.yandex.searchplugin", 
-            "com.yandex.browser",
-            "com.yandex.aliceapp"
-        )
-        
-        for (pkg in packagesToTry) {
-            if (packageManager.getLaunchIntentForPackage(pkg) != null) {
-                launchPackageName = pkg
-                break
-            }
-        }
+        showFullScreenNotification(targetPkg)
 
-        if (launchPackageName != null) {
-            showFullScreenNotification(launchPackageName)
-        } else {
-            val web = Intent(Intent.ACTION_VIEW, Uri.parse("https://yandex.ru/search/?text=$keyword")).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            try { startActivity(web) } catch (_: Exception) {}
-        }
-        
-        updateNotification("Запущено! Отдыхаю...")
-        handler.postDelayed({ if (running) startListening() }, PAUSE_AFTER_LAUNCH_MS)
+        updateNotification("Запущено: $targetPkg. Отдыхаю...")
+
+        handler.postDelayed({
+            if (running) startListening()
+        }, PAUSE_AFTER_LAUNCH_MS)
     }
 
     private fun showFullScreenNotification(targetPkg: String) {
@@ -281,7 +300,7 @@ class HotwordService : Service() {
         }
 
         val pendingIntent = PendingIntent.getActivity(
-            this, 0, launchIntent,
+            this, targetPkg.hashCode(), launchIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
@@ -294,7 +313,7 @@ class HotwordService : Service() {
 
         val notification = b
             .setContentTitle("Активация")
-            .setContentText("Открываю $targetPkg...")
+            .setContentText("Открываю приложение...")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(pendingIntent)
             .setFullScreenIntent(pendingIntent, true)
@@ -305,7 +324,10 @@ class HotwordService : Service() {
         nm.notify(WAKEUP_NOTIF_ID, notification)
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        loadCommands()
+        return START_STICKY
+    }
 
     override fun onDestroy() {
         running = false
