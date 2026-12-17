@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.WindowManager
 import androidx.appcompat.app.AppCompatActivity
 
@@ -48,6 +50,10 @@ class WakeUpActivity : AppCompatActivity() {
                 try { startActivity(launch) } catch (e: Exception) { e.printStackTrace() }
             }
         }
-        finish()
+
+        // Даём целевому приложению время выйти вперёд, потом закрываемся
+        Handler(Looper.getMainLooper()).postDelayed({
+            finish()
+        }, 1200)
     }
 }
