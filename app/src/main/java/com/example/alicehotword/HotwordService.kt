@@ -11,7 +11,6 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
-import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
@@ -221,17 +220,11 @@ class HotwordService : Service() {
             .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
             .build()
 
-        // ✅ ВОТ ЗДЕСЬ AudioAttributes передаются в AudioRecord.Builder
-        val attrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_ASSISTANT)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-            .build()
-
+        // Исправлено: без setAudioAttributes (его нет у AudioRecord.Builder)
         audioRecord = AudioRecord.Builder()
             .setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
             .setAudioFormat(format)
             .setBufferSizeInBytes(bufSize)
-            .setAudioAttributes(attrs)  // ← метод принадлежит AudioRecord.Builder
             .build()
 
         if (audioRecord?.state != AudioRecord.STATE_INITIALIZED) {
@@ -266,7 +259,6 @@ class HotwordService : Service() {
                         if (text.isNotEmpty() && System.currentTimeMillis() >= pausedUntil) {
                             val pkg = findMatch(text)
                             if (pkg != null) {
-                                try { rec.reset() } catch (_: Exception) {}
                                 handler.post { trigger(pkg) }
                             } else if (isFinal) {
                                 updateNotification("Слышу: $text")
