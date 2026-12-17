@@ -44,6 +44,7 @@ class HotwordService : Service() {
     private var running = false
     private var pausedUntil = 0L
     private var isListening = false
+    private var errorCount = 0
 
     private var audioManager: AudioManager? = null
     private var overlayView: View? = null
@@ -80,7 +81,6 @@ class HotwordService : Service() {
             acquire()
         }
 
-        // Создаём постоянное невидимое окно для обхода блокировки фонового запуска
         setupInvisibleOverlay()
 
         Thread { initVosk() }.start()
@@ -92,7 +92,6 @@ class HotwordService : Service() {
             try {
                 val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
                 val v = View(this)
-                // 1% непрозрачности — глазом не видно, но система считает окно видимым
                 v.setBackgroundColor(Color.argb(1, 0, 0, 0))
                 val params = WindowManager.LayoutParams(
                     4, 4,
@@ -272,6 +271,7 @@ class HotwordService : Service() {
             recognizer = Recognizer(model, SAMPLE_RATE)
             speechService = SpeechService(recognizer, SAMPLE_RATE)
             isListening = true
+            errorCount = 0
 
             speechService?.startListening(object : RecognitionListener {
                 override fun onPartialResult(hypothesis: String?) {
@@ -279,6 +279,7 @@ class HotwordService : Service() {
                         try {
                             val json = JSONObject(hypothesis)
                             val text = json.optString("partial", "")
+                            if (System.currentTimeMillis() < pausedUntil) return
                             val pkg = findMatch(text)
                             if (pkg != null) {
                                 trigger(pkg)
@@ -294,6 +295,7 @@ class HotwordService : Service() {
                         try {
                             val json = JSONObject(hypothesis)
                             val text = json.optString("text", "")
+                            if (System.currentTimeMillis() < pausedUntil) return
                             val pkg = findMatch(text)
                             if (pkg != null) trigger(pkg)
                         } catch (e: Exception) {}
@@ -301,37 +303,55 @@ class HotwordService : Service() {
                 }
 
                 override fun onFinalResult(hypothesis: String?) {
+                    // Vosk завершил распознавание и остановился
+                    var matchedPkg: String? = null
                     if (hypothesis != null) {
                         try {
                             val json = JSONObject(hypothesis)
                             val text = json.optString("text", "")
-                            val pkg = findMatch(text)
-                            if (pkg != null) {
-                                trigger(pkg)
-                                return
+                            if (System.currentTimeMillis() >= pausedUntil) {
+                                matchedPkg = findMatch(text)
                             }
                         } catch (e: Exception) {}
                     }
-                    if (running && System.currentTimeMillis() >= pausedUntil) {
-                        stopListening()
-                        startListening()
+                    stopListening()
+                    if (matchedPkg != null) {
+                        trigger(matchedPkg)
+                    } else if (running) {
+                        val delay = if (System.currentTimeMillis() < pausedUntil) {
+                            pausedUntil - System.currentTimeMillis() + 500
+                        } else {
+                            300L
+                        }
+                        handler.postDelayed({ if (running) startListening() }, delay)
                     }
                 }
 
                 override fun onError(exception: Exception?) {
                     Log.e(TAG, "Ошибка Vosk: ${exception?.message}")
                     isListening = false
-                    updateNotification("Сбой микрофона. Жду...")
+                    errorCount++
+                    val delay = when {
+                        errorCount > 5 -> 10000L
+                        errorCount > 3 -> 5000L
+                        else -> 2000L
+                    }
+                    updateNotification("Сбой микрофона (попытка $errorCount). Жду ${delay/1000} сек...")
                     handler.postDelayed({
                         stopListening()
                         startListening()
-                    }, 2000)
+                    }, delay)
                 }
 
                 override fun onTimeout() {
-                    if (running && System.currentTimeMillis() >= pausedUntil) {
-                        stopListening()
-                        startListening()
+                    stopListening()
+                    if (running) {
+                        val delay = if (System.currentTimeMillis() < pausedUntil) {
+                            pausedUntil - System.currentTimeMillis() + 500
+                        } else {
+                            300L
+                        }
+                        handler.postDelayed({ if (running) startListening() }, delay)
                     }
                 }
             })
@@ -344,9 +364,7 @@ class HotwordService : Service() {
     }
 
     private fun trigger(targetPkg: String) {
-        stopListening()
-        audioManager?.abandonAudioFocus(null)
-
+        // НЕ останавливаем Vosk! Просто ставим паузу, чтобы не сработать на эхо
         pausedUntil = System.currentTimeMillis() + PAUSE_AFTER_LAUNCH_MS
 
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -362,11 +380,7 @@ class HotwordService : Service() {
             showFullScreenNotification(targetPkg)
         }
 
-        updateNotification("Запущено: $targetPkg. Отдыхаю...")
-
-        handler.postDelayed({
-            if (running) startListening()
-        }, PAUSE_AFTER_LAUNCH_MS)
+        updateNotification("Запущено: $targetPkg. Слушаю дальше...")
     }
 
     private fun launchDirect(targetPkg: String) {
@@ -376,7 +390,6 @@ class HotwordService : Service() {
         }
 
         if (overlayView != null) {
-            // Постоянный оверлей уже висит и отрисован — BAL разрешён
             try {
                 startActivity(wakeIntent)
                 Log.d(TAG, "Direct start via permanent overlay")
@@ -386,7 +399,6 @@ class HotwordService : Service() {
             }
         }
 
-        // Запасной вариант: временный оверлей + задержка
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Settings.canDrawOverlays(this)) {
                 val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
