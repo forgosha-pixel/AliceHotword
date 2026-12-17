@@ -221,6 +221,7 @@ class HotwordService : Service() {
             .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
             .build()
 
+        // ✅ ВОТ ЗДЕСЬ AudioAttributes передаются в AudioRecord.Builder
         val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ASSISTANT)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -230,7 +231,7 @@ class HotwordService : Service() {
             .setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
             .setAudioFormat(format)
             .setBufferSizeInBytes(bufSize)
-            .setAudioAttributes(attrs)
+            .setAudioAttributes(attrs)  // ← метод принадлежит AudioRecord.Builder
             .build()
 
         if (audioRecord?.state != AudioRecord.STATE_INITIALIZED) {
@@ -323,7 +324,6 @@ class HotwordService : Service() {
     }
 
     private fun trigger(targetPkg: String) {
-        // НЕ останавливаем запись! Просто ставим паузу, чтобы не сработать на эхо
         pausedUntil = System.currentTimeMillis() + PAUSE_AFTER_LAUNCH_MS
 
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
