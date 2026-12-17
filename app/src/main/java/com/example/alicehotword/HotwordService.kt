@@ -7,13 +7,18 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.PixelFormat
 import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.Settings
 import android.util.Log
+import android.view.View
+import android.view.WindowManager
 import org.json.JSONArray
 import org.json.JSONObject
 import org.vosk.Model
@@ -57,7 +62,13 @@ class HotwordService : Service() {
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         loadCommands()
         createChannels()
-        startForeground(NOTIF_ID, buildNotification("Подготовка..."))
+
+        val notif = buildNotification("Подготовка...")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+        } else {
+            startForeground(NOTIF_ID, notif)
+        }
 
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AliceHotword::wl").apply {
@@ -208,7 +219,6 @@ class HotwordService : Service() {
         }
 
         stopListening()
-        audioManager?.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
 
         try {
             recognizer = Recognizer(model, SAMPLE_RATE)
@@ -298,21 +308,9 @@ class HotwordService : Service() {
         )
         screenWakeLock.acquire(5000)
 
-        val wakeIntent = Intent(this, WakeUpActivity::class.java).apply {
-            putExtra("TARGET_PKG", targetPkg)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NO_HISTORY)
-        }
-
         if (pm.isInteractive) {
-            // Экран включён — запускаем напрямую
-            try {
-                startActivity(wakeIntent)
-            } catch (e: Exception) {
-                Log.e(TAG, "Direct launch failed", e)
-                showFullScreenNotification(targetPkg)
-            }
+            launchFromBackgroundWithOverlay(targetPkg)
         } else {
-            // Экран выключен — будим через полноэкранное уведомление
             showFullScreenNotification(targetPkg)
         }
 
@@ -321,6 +319,45 @@ class HotwordService : Service() {
         handler.postDelayed({
             if (running) startListening()
         }, PAUSE_AFTER_LAUNCH_MS)
+    }
+
+    // ГЛАВНЫЙ ТРЮК: добавляем невидимый оверлей 1x1, потом запускаем Activity
+    private fun launchFromBackgroundWithOverlay(targetPkg: String) {
+        val wakeIntent = Intent(this, WakeUpActivity::class.java).apply {
+            putExtra("TARGET_PKG", targetPkg)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Settings.canDrawOverlays(this)) {
+                val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                val overlayView = View(this)
+                val params = WindowManager.LayoutParams(
+                    1, 1,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                    PixelFormat.TRANSLUCENT
+                )
+                try {
+                    wm.addView(overlayView, params)
+                    Log.d(TAG, "Overlay added for background start")
+                } catch (e: Exception) {
+                    Log.e(TAG, "Overlay add failed", e)
+                }
+
+                handler.postDelayed({
+                    try { wm.removeView(overlayView) } catch (e: Exception) {}
+                }, 2000)
+            } else {
+                Log.w(TAG, "Нет разрешения 'Поверх других окон' — фон запуск может быть заблокирован")
+            }
+
+            startActivity(wakeIntent)
+        } catch (e: Exception) {
+            Log.e(TAG, "Direct launch failed", e)
+            showFullScreenNotification(targetPkg)
+        }
     }
 
     private fun showFullScreenNotification(targetPkg: String) {
@@ -356,7 +393,31 @@ class HotwordService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         loadCommands()
+        if (!running) {
+            running = true
+            if (model == null) {
+                Thread { initVosk() }.start()
+            } else {
+                startListening()
+            }
+        }
         return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Не даём системе убить сервис при свайпе из недавних
+        val restartIntent = Intent(applicationContext, HotwordService::class.java)
+        val pendingIntent = PendingIntent.getService(
+            this, 1, restartIntent,
+            PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val alarmManager = getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
+        alarmManager.set(
+            android.app.AlarmManager.ELAPSED_REALTIME,
+            android.os.SystemClock.elapsedRealtime() + 1000,
+            pendingIntent
+        )
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
