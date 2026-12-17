@@ -3,35 +3,35 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
-    android:padding="24dp">
+    android:padding="16dp">
 
     <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Голосовой запуск"
-        android:textSize="22sp"
+        android:text="Голосовой запуск приложений"
+        android:textSize="20sp"
         android:textStyle="bold"
-        android:layout_marginBottom="24dp"/>
+        android:layout_marginBottom="12dp"/>
 
     <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Ключевое слово:"
-        android:layout_marginBottom="4dp"/>
+        android:text="Новая фраза (например: кинопоиск):"
+        android:layout_marginBottom="2dp"/>
 
     <EditText
         android:id="@+id/etKeyword"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:hint="алиса"
+        android:hint="кинопоиск"
         android:inputType="text"
-        android:layout_marginBottom="16dp"/>
+        android:layout_marginBottom="8dp"/>
 
     <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Пакет приложения:"
-        android:layout_marginBottom="4dp"/>
+        android:text="Приложение (пакет):"
+        android:layout_marginBottom="2dp"/>
 
     <EditText
         android:id="@+id/etPackage"
@@ -46,26 +46,53 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="Выбрать приложение из списка"
-        android:layout_marginBottom="24dp"/>
+        android:layout_marginBottom="8dp"/>
+
+    <Button
+        android:id="@+id/btnAddCommand"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Добавить команду"
+        android:layout_marginBottom="12dp"/>
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Сохранённые команды:"
+        android:textStyle="bold"
+        android:layout_marginBottom="4dp"/>
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:layout_marginBottom="8dp">
+
+        <LinearLayout
+            android:id="@+id/commandsContainer"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"/>
+    </ScrollView>
 
     <Button
         android:id="@+id/btnStart"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="Запустить прослушивание"
-        android:layout_marginBottom="8dp"/>
+        android:layout_marginBottom="4dp"/>
 
     <Button
         android:id="@+id/btnStop"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="Остановить"
-        android:layout_marginBottom="24dp"/>
+        android:layout_marginBottom="8dp"/>
 
     <TextView
         android:id="@+id/tvStatus"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="Не запущено"
-        android:textSize="16sp"/>
+        android:textSize="14sp"/>
 </LinearLayout>
