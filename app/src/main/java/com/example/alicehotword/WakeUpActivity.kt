@@ -1,5 +1,6 @@
 package com.example.alicehotword
 
+import android.app.Activity
 import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
@@ -8,9 +9,8 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.WindowManager
-import androidx.appcompat.app.AppCompatActivity
 
-class WakeUpActivity : AppCompatActivity() {
+class WakeUpActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -51,9 +51,8 @@ class WakeUpActivity : AppCompatActivity() {
             }
         }
 
-        // Даём целевому приложению время выйти вперёд, потом закрываемся
         Handler(Looper.getMainLooper()).postDelayed({
             finish()
-        }, 1200)
+        }, 1000)
     }
 }
